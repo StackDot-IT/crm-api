@@ -107,7 +107,7 @@ export const calculateLiveAchievement = async (target) => {
             ...oppScope,
             status: "WON",
             isDeleted: false,
-            createdAt: dateFilter,
+            deal: { is: { outcome: "WON", closingDate: dateFilter } },
           },
         });
         return Number(oppAggregate._sum.expectedRevenue || 0);

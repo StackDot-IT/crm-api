@@ -285,6 +285,49 @@ export const createOpportunityFromClosure = async (actor, payload, req = null) =
   return createdOpp;
 };
 
+const canReassignOpportunity = (actor) =>
+  Number(actor.primaryRoleRank || 0) >= 41 ||
+  ['SUPER_ADMIN', 'COMPANY_ADMIN', 'BRANCH_MANAGER'].includes(actor.primaryRole);
+
+// Optional tenant-scoped grants for closure-date correction only.
+export const hasNamedClosureDateGrant = (actor) => {
+  if (!Number.isSafeInteger(actor?.companyId) || actor.companyId <= 0 ||
+      !Number.isSafeInteger(actor?.id) || actor.id <= 0) return false;
+  const key = `${actor.companyId}:${actor.id}`;
+  return (process.env.CRM_CLOSURE_DATE_EDITOR_GRANTS || '')
+    .split(',').some(grant => grant.trim() === key);
+};
+
+const canCorrectOwnedClosureDate = (actor, opportunity) =>
+  hasNamedClosureDateGrant(actor) && opportunity.companyId === actor.companyId &&
+  opportunity.ownerId === actor.id;
+
+const opportunityOwnerScope = (opportunity) => ({
+  companyId: opportunity.companyId,
+  status: 'ACTIVE',
+  ...(opportunity.branchId ? { branchId: opportunity.branchId } : {}),
+});
+
+export const getOpportunityEditOptions = async (actor, id) => {
+  if (!Number.isSafeInteger(id) || id <= 0) throw new ValidationError('Invalid Opportunity ID.');
+  const opportunity = await opportunityRepository.findOpportunityById(id, actor.companyId);
+  if (!opportunity) throw new NotFoundError('Opportunity');
+  assertCanMutateOpportunity(actor, opportunity, 'edit');
+  if (opportunity.status !== 'OPEN') throw new ValidationError('Only open Opportunities can be edited.');
+  const canReassign = canReassignOpportunity(actor);
+  const [courses, owners] = await Promise.all([
+    prisma.course.findMany({
+      where: { companyId: opportunity.companyId, status: 'ACTIVE', isDeleted: false },
+      select: { id: true, name: true, code: true }, orderBy: [{ name: 'asc' }, { id: 'asc' }],
+    }),
+    canReassign ? prisma.user.findMany({
+      where: opportunityOwnerScope(opportunity),
+      select: { id: true, name: true }, orderBy: [{ name: 'asc' }, { id: 'asc' }],
+    }) : [],
+  ]);
+  return { courses, owners, canReassign };
+};
+
 /**
  * Updates an existing Opportunity with HRBAC rank guards
  */
@@ -305,8 +348,47 @@ export const updateOpportunity = async (actor, id, payload, req = null) => {
 
   // HRBAC Access Guard
   assertCanMutateOpportunity(actor, opportunity, 'edit');
+  if (payload.stageId) {
+    const stage = await prisma.opportunityStage.findFirst({
+      where: { id: payload.stageId, companyId: opportunity.companyId, status: 'ACTIVE' },
+    });
+    if (!stage) throw new ValidationError('Choose an active stage in the Opportunity company.');
+    if (stage.stageType === 'WON' || stage.code === 'WON' || ['won', 'closure'].includes(stage.name?.toLowerCase())) {
+      throw new ValidationError('Use Close Deal and enter the actual closure date.');
+    }
+  }
+  if (payload.ownerId !== undefined && payload.ownerId !== opportunity.ownerId) {
+    if (!canReassignOpportunity(actor)) {
+      throw new ForbiddenError('Only managers or admins can reassign Opportunities.');
+    }
+    const owner = await prisma.user.findFirst({
+      where: { ...opportunityOwnerScope(opportunity), id: payload.ownerId }, select: { id: true },
+    });
+    if (!owner) throw new ValidationError('Choose an active owner from the same branch and company.');
+  }
+  if (payload.productId != null && payload.productId !== opportunity.productId) {
+    const course = await prisma.course.findFirst({
+      where: { id: payload.productId, companyId: opportunity.companyId, status: 'ACTIVE', isDeleted: false },
+      select: { id: true },
+    });
+    if (!course) throw new ValidationError('Choose an active course or service from the same company.');
+  }
 
   return opportunityRepository.updateOpportunityTx(id, actor.companyId, payload, actor.id, req);
+};
+
+// CRM closes on the selected business calendar day, not on the forecast date.
+export const parseActualCloseDate = (status, input, now = new Date()) => {
+  if (status !== 'WON') return null;
+  if (typeof input !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(input)) {
+    throw new ValidationError('Select the date this Opportunity was actually won.');
+  }
+  const date = new Date(input + 'T00:00:00.000Z');
+  const today = new Date(now.getTime() + 330 * 60000).toISOString().slice(0, 10);
+  if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== input || input > today || input < '1900-01-01') {
+    throw new ValidationError('Enter a valid closure date no later than today.');
+  }
+  return date;
 };
 
 /**
@@ -328,7 +410,8 @@ export const closeOpportunity = async (actor, id, payload, req = null) => {
   // HRBAC Guard
   assertCanMutateOpportunity(actor, opportunity, 'close');
 
-  return opportunityRepository.closeOpportunityTx(id, actor.companyId, payload.outcome, actor.id, payload.remarks, payload.reasonId, req);
+  const actualCloseDate = parseActualCloseDate(payload.outcome, payload.actualCloseDate);
+  return opportunityRepository.closeOpportunityTx(id, actor.companyId, payload.outcome, actor.id, payload.remarks, payload.reasonId, req, actualCloseDate);
 };
 
 /**
@@ -348,7 +431,10 @@ export const getOpportunityById = async (actor, id) => {
     throw new ForbiddenError('You can only view opportunities within your branch.');
   }
 
-  return opportunity;
+  return {
+    ...opportunity,
+    canCorrectOwnedClosureDate: canCorrectOwnedClosureDate(actor, opportunity),
+  };
 };
 
 /**
@@ -879,6 +965,7 @@ export const moveOpportunityStage = async (actor, id, payload, req = null) => {
     targetStatus = 'CANCELLED';
   }
 
+  const actualCloseDate = parseActualCloseDate(targetStatus, payload.actualCloseDate);
   return prisma.$transaction(async (tx) => {
     // 1. Create stage history record
     await tx.opportunityStageHistory.create({
@@ -935,7 +1022,7 @@ export const moveOpportunityStage = async (actor, id, payload, req = null) => {
 
     // If moved to a terminal stage, create deal/customer/revenue idempotently
     if (['WON', 'LOST', 'CANCELLED'].includes(targetStatus)) {
-      await opportunityRepository.createDealCustomerRevenueIfNeeded(tx, updatedOpp, targetStatus, actor.id, payload.reasonId, null, req);
+      await opportunityRepository.createDealCustomerRevenueIfNeeded(tx, updatedOpp, targetStatus, actor.id, payload.reasonId, payload.remarks, req, actualCloseDate);
     } else if (targetStatus === 'OPEN' && (opportunity.status === 'LOST' || opportunity.status === 'CANCELLED')) {
       // If moving back to an open stage from LOST or CANCELLED, remove any incomplete non-won deal and its history
       const deal = await tx.deal.findUnique({ where: { opportunityId: opportunity.id } });
@@ -1111,4 +1198,48 @@ export const qualifyOpportunityService = async (opportunityId, data, actor, req 
     passThreshold,
     qualificationData: qualPayload,
   };
+};
+
+export const correctClosureDate = async (actor, id, input, req = null) => {
+  if (!canReassignOpportunity(actor) && !hasNamedClosureDateGrant(actor)) {
+    throw new ForbiddenError('You do not have permission to correct a closure date.');
+  }
+  if (!Number.isSafeInteger(id) || id <= 0) throw new ValidationError('Invalid Opportunity ID.');
+  const date = parseActualCloseDate('WON', input);
+
+  return prisma.$transaction(async (tx) => {
+    const opportunity = await tx.opportunity.findFirst({
+      where: { id, isDeleted: false, ...(actor.companyId ? { companyId: actor.companyId } : {}) },
+      select: {
+        id: true, companyId: true, branchId: true, ownerId: true, status: true,
+        deal: { select: { id: true, outcome: true, closingDate: true } },
+      },
+    });
+    if (!opportunity) throw new NotFoundError('Opportunity');
+    if (!canReassignOpportunity(actor) && !canCorrectOwnedClosureDate(actor, opportunity)) {
+      throw new ForbiddenError('You can only correct closure dates on Opportunities assigned to you.');
+    }
+    assertCanMutateOpportunity(actor, opportunity, 'correct the closure date for');
+    const deal = opportunity.deal;
+    if (opportunity.status !== 'WON' || !deal || deal.outcome !== 'WON') {
+      throw new ValidationError('Only Opportunities with a recorded Won deal can have a closure date corrected.');
+    }
+    const recordedDay = new Date(new Date(deal.closingDate).getTime() + 330 * 60000).toISOString().slice(0, 10);
+    if (recordedDay === input) return { outcome: deal.outcome, closingDate: deal.closingDate };
+
+    const result = await tx.deal.updateMany({
+      where: { id: deal.id, opportunityId: id, companyId: opportunity.companyId, outcome: 'WON', closingDate: deal.closingDate },
+      data: { closingDate: date, updatedById: actor.id },
+    });
+    if (result.count !== 1) throw new ValidationError('The deal changed. Reload and try again.');
+    const audit = await recordAuditLog({
+      req, tx, companyId: opportunity.companyId, branchId: opportunity.branchId,
+      moduleName: 'OPPORTUNITY', actionType: 'UPDATE', entityType: 'DEAL',
+      entityId: deal.id, action: 'DEAL_CLOSURE_DATE_CORRECTED', performedById: actor.id,
+      oldValue: { closureDoneDate: recordedDay },
+      newValue: { closureDoneDate: input, opportunityId: id },
+    });
+    if (!audit) throw new Error('Unable to audit the closure date correction.');
+    return { outcome: deal.outcome, closingDate: date };
+  });
 };

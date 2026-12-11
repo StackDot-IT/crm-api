@@ -46,7 +46,10 @@ export const createOpportunitySchema = z.object({
 /**
  * Validation schema for updating an existing Opportunity
  */
-export const updateOpportunitySchema = createOpportunitySchema.partial();
+export const updateOpportunitySchema = createOpportunitySchema.omit({ leadId: true }).partial().extend({
+  expectedRevenue: z.number().finite().nonnegative().optional(),
+  ownerId: z.number().int().positive().optional(),
+});
 
 /**
  * Validation schema for closing an Opportunity (Won / Lost / Cancelled)
@@ -55,6 +58,7 @@ export const closeOpportunitySchema = z.object({
   outcome: z.enum(['WON', 'LOST', 'CANCELLED'], {
     required_error: 'Outcome (WON, LOST, CANCELLED) is required',
   }),
+  actualCloseDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   reasonId: z.number().int().positive().nullable().optional(),
   remarks: z.string().max(1000, 'Remarks cannot exceed 1000 characters').nullable().optional(),
 });
@@ -125,6 +129,7 @@ export const moveOpportunityStageSchema = z.object({
     .positive('Valid Stage ID is required'),
   remarks: z.string().max(1000, 'Remarks cannot exceed 1000 characters').optional(),
   reasonId: z.number().int().positive().optional(),
+  actualCloseDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
 });
 
 /**
@@ -174,3 +179,7 @@ export const validateBody = (schema) => (req, res, next) => {
   }
 };
 
+
+export const correctClosureDateSchema = z.object({
+  actualCloseDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+}).strict();

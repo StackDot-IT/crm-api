@@ -583,6 +583,14 @@ export const generateReportData = async (user, filters) => {
     case 'OPPORTUNITY_REPORT': {
       const where = buildBaseWhere();
       where.isDeleted = false;
+      if (where.createdAt) {
+        const dates = where.createdAt;
+        delete where.createdAt;
+        where.AND = [{ OR: [
+          { status: 'WON', deal: { is: { outcome: 'WON', closingDate: dates } } },
+          { status: { not: 'WON' }, createdAt: dates },
+        ] }];
+      }
       
       if (rank < 60) {
         if (activeTeamId) {
@@ -618,7 +626,8 @@ export const generateReportData = async (user, filters) => {
             lead: { select: { name: true } },
             product: { select: { name: true } },
             stage: { select: { name: true } },
-            owner: { select: { name: true } }
+            owner: { select: { name: true } },
+            deal: { select: { outcome: true, closingDate: true } }
           }
         })
       ]);
