@@ -15,60 +15,85 @@ class PromptEngine {
   classifyQuery(message) {
     const lowerMsg = message.toLowerCase().trim();
 
-    // ===== PERFORMANCE QUERIES (HIGHEST PRIORITY) =====
-    // "My conversion rate" = PERFORMANCE
-    // "Top performers" = PERFORMANCE
-    // "Sales metrics" = PERFORMANCE
-    if (/\b(conversion\s+rate|perform|metric|kpi|target|achieve|my\s+rate|sales\s+(stat|performance)|leaderboard|ranking|top\s+perform)\b/i.test(lowerMsg)) {
+    // ===== PERFORMANCE QUERIES (HIGHEST PRIORITY - most specific) =====
+    // Keywords: conversion rate, perform, metric, kpi, target, achieve
+    // Examples: "My conversion rate", "Team performance", "Sales metrics"
+    if (
+      /\b(conversion\s+rate|performance|metric|kpi|target|achieve|my\s+rate|sales\s+performance|leaderboard|ranking|top\s+performer|how\s+am\s+i|sales\s+stat|meeting\s+target|top\s+performer|performers|sales\s+metrics)\b/i.test(
+        lowerMsg
+      )
+    ) {
       return { type: "PERFORMANCE", intent: this._extractPerformanceIntent(lowerMsg) };
     }
 
     // ===== ANALYTICS/REPORT QUERIES =====
-    // "Revenue forecast" = ANALYTICS
-    // "Conversion analysis" = ANALYTICS  
-    // "Sales trend" = ANALYTICS
-    if (/\b(report|analytics|trend|forecast|growth|analysis)\b/i.test(lowerMsg)) {
+    // Keywords: report, analytics, trend, forecast, growth, analysis, predict
+    // Examples: "Revenue forecast", "Sales trend", "Conversion analysis"
+    // Must NOT be confused with deal/opportunity queries
+    if (
+      /\b(report|analytics|trend|forecast(?!.*deal)|growth|analysis|predict|projection|estimate)\b/i.test(
+        lowerMsg
+      ) &&
+      !/\b(lead|deal|opportunity|stage|pipeline)\b/i.test(lowerMsg)
+    ) {
       return { type: "ANALYTICS", intent: this._extractAnalyticsIntent(lowerMsg) };
     }
 
-    // ===== FOLLOW-UP QUERIES =====
-    // "Pending follow-ups" = FOLLOWUPS
-    // "Overdue activities" = FOLLOWUPS
-    // "Next steps" = FOLLOWUPS (but NOT "next step" in queries)
-    if (/\b(follow.?up|pending|overdue|reminder|next\s+step|action|activity|todo)\b/i.test(lowerMsg)) {
+    // ===== FOLLOW-UP/ACTIVITY QUERIES =====
+    // Keywords: follow-up, pending, overdue, reminder, next step, action, activity, todo, task
+    // Examples: "Pending follow-ups", "Overdue activities", "Next steps"
+    if (
+      /\b(follow[.-]?up|pending|overdue|reminder|next\s+(?:step|action|steps)|action\s+item|activity|todo|task|task\s+list|what.*next)\b|^next\s+/i.test(
+        lowerMsg
+      )
+    ) {
       return { type: "FOLLOWUPS", intent: "list" };
     }
 
-    // ===== SEARCH QUERIES =====
-    // "Find John Smith" = SEARCH
-    // "Show lead #100" = SEARCH (but check for "#" first to catch numeric references)
-    if (/\b#\d+\b/.test(lowerMsg)) {
-      return { type: "SEARCH", intent: "find" };
-    }
-    if (/^(find|search|locate|show.*record|look\s+for|where\s)/i.test(lowerMsg)) {
+    // ===== SEARCH QUERIES (before lead detection) =====
+    // Keywords: find, search, locate, show record, look for, where
+    // Also numeric references: #100, lead 100
+    // Examples: "Find John Smith", "Show lead #100"
+    if (
+      /^(find|search|locate|show.*record|look\s+for|where\s+is|where's|show\s+.*#)/i.test(lowerMsg) ||
+      /\b(find|search|locate)\s+/i.test(lowerMsg) ||
+      /\b#\d+\b|show\s+.*#\d+/i.test(lowerMsg)
+    ) {
       return { type: "SEARCH", intent: "find" };
     }
 
-    // ===== OPPORTUNITY/DEAL QUERIES (before LEADS to catch "opportunities") =====
-    // "How many opportunities?" = DEALS
-    // "At risk deals" = DEALS
-    // "High probability opportunities" = DEALS
-    if (/\b(opportunity|pipeline|deal|negotiation|proposal|stage|sales\s+funnel|at\s+risk)\b|how\s+many.*opp|total.*pipeline|high\s+probability/i.test(lowerMsg)) {
+    // ===== OPPORTUNITY/DEAL QUERIES (before LEADS to avoid "opportunities" being classified as LEADS) =====
+    // Keywords: pipeline, deal, opportunity, negotiation, proposal, stage, sales funnel, at risk, high probability
+    // Examples: "How many opportunities?", "High probability opportunities", "At risk deals"
+    // MUST come before LEADS detection
+    if (
+      /\b(pipeline|deal|opportunity|opp|negotiation|proposal|stage|sales\s+funnel|at\s+risk|high\s+probability|probability|revenue|sales\s+value|expected\s+close|close\s+date)\b|how\s+many.*opp|total.*pipeline|deal\s+value|pipeline\s+value/i.test(
+        lowerMsg
+      )
+    ) {
       return { type: "DEALS", intent: this._extractDealIntent(lowerMsg) };
     }
 
     // ===== LEAD QUERIES =====
-    // "Show me all leads" = LEADS
-    // "How many new leads?" = LEADS
-    // "Show qualified leads" = LEADS
-    // "Leads from Google" = LEADS
-    // "My assigned leads" = LEADS
-    if (/\b(lead|prospect|contact)\b/i.test(lowerMsg)) {
+    // Keywords: lead, prospect, contact, qualified, unqualified, source, assigned
+    // Examples: "Show me all leads", "How many new leads?", "My assigned leads"
+    // Examples: "Leads from Google", "Show qualified leads"
+    if (
+      /\b(lead|prospect|contact|qualified|unqualified|source|assigned)\b|show.*lead|how\s+many.*lead|list.*lead|from\s+(google|email|phone|referral|web)/i.test(
+        lowerMsg
+      ) &&
+      !/\b(opportunity|deal|pipeline)\b/i.test(lowerMsg)
+    ) {
       return { type: "LEADS", intent: this._extractLeadIntent(lowerMsg) };
     }
 
-    // ===== RECOMMENDATION QUERIES =====
-    if (/\b(recommend|suggest|advise|should|best|next\s+move|priority)\b|what.*should|help.*me/i.test(lowerMsg)) {
+    // ===== RECOMMENDATION/ADVICE QUERIES =====
+    // Keywords: recommend, suggest, advise, should, best, next move, priority
+    if (
+      /\b(recommend|suggest|advise|should|best|next\s+move|priority|what\s+should|what\s+do|help\s+me|guide)\b/i.test(
+        lowerMsg
+      )
+    ) {
       return { type: "RECOMMENDATIONS", intent: "general" };
     }
 

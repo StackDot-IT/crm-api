@@ -150,12 +150,16 @@ export const sendMessage = async (req, res) => {
       },
     });
 
-    // Update conversation
+    // Update conversation with correct message count
+    const totalMessages = await prisma.aiMessage.count({
+      where: { conversationId: conversation.id },
+    });
+
     await prisma.aiConversation.update({
       where: { id: conversation.id },
       data: {
         updatedAt: new Date(),
-        messageCount: { increment: 2 },
+        messageCount: totalMessages,
       },
     });
 
