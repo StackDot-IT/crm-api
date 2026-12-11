@@ -46,6 +46,7 @@ import dashboardRoutes from "./modules/dashboard/dashboard.routes.js"
 import auditLogRoutes from "./modules/auditLog/auditLog.routes.js"
 import settingsRoutes from "./modules/settings/settings.routes.js"
 import feedbackRoutes from "./modules/feedback/feedback.routes.js"
+import aiChatRoutes from "./modules/ai-chat/ai-chat.routes.js"
 import { startReminderJob } from "./jobs/reminderJob.js"
 
 // ── LOAD ENV ──────────────────────────────────────────────
@@ -141,6 +142,7 @@ app.use("/api/dashboard", dashboardRoutes);
 app.use("/api/audit-logs", auditLogRoutes);
 app.use("/api/v1/settings", settingsRoutes);
 app.use("/api/feedback", feedbackRoutes);
+app.use("/api/ai-chat", aiChatRoutes);
 
 // ══════════════════════════════════════════════════════════
 // 404 + GLOBAL ERROR HANDLER

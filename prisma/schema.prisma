@@ -80,6 +80,11 @@ model Company {
   loginAttempts       LoginAttemptLog[]
   feedbacks           Feedback[]
 
+  // AI CHAT RELATIONS
+  aiConversations     AiConversation[]
+  aiActionLogs        AiActionLog[]
+  aiUsageStats        AiUsageStats[]
+
   @@map("companies")
 }
 
@@ -133,6 +138,10 @@ model Branch {
   // SPRINT 7 RELATIONS
   auditLogs          AuditLog[]
   feedbacks          Feedback[]
+
+  // AI CHAT RELATIONS
+  aiConversations    AiConversation[]
+  aiUsageStats       AiUsageStats[]
 
   @@unique([companyId, code])
   @@index([companyId])
@@ -250,6 +259,11 @@ model User {
   restoresTriggered RestoreLog[]         @relation("RestoreTriggeredBy")
   loginAttempts     LoginAttemptLog[]
   feedbacks         Feedback[]
+
+  // AI CHAT RELATIONS
+  aiConversations   AiConversation[]
+  aiActionLogs      AiActionLog[]
+  aiUsageStats      AiUsageStats[]
 
   @@index([companyId])
   @@index([branchId])
@@ -2043,3 +2057,88 @@ model Feedback {
   @@map("feedbacks")
 }
 
+
+
+// ============================================================================
+// AI CHAT MODULE
+// ============================================================================
+
+model AiConversation {
+  id        String   @id @default(cuid())
+  userId    Int      @map("user_id")
+  companyId Int      @map("company_id")
+  branchId  Int?     @map("branch_id")
+  title     String   @default("New Conversation")
+  messageCount Int   @default(0) @map("message_count")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  user     User          @relation(fields: [userId], references: [id], onDelete: Restrict)
+  company  Company       @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  branch   Branch?       @relation(fields: [branchId], references: [id], onDelete: SetNull)
+  messages AiMessage[]
+
+  @@index([userId])
+  @@index([companyId])
+  @@index([branchId])
+  @@index([updatedAt])
+  @@map("ai_conversations")
+}
+
+model AiMessage {
+  id              String   @id @default(cuid())
+  conversationId  String   @map("conversation_id")
+  role            String
+  content         String   @db.Text
+  tokens          Int      @default(0)
+  ragContext      String?  @map("rag_context")
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  conversation AiConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  @@index([conversationId])
+  @@index([createdAt])
+  @@map("ai_messages")
+}
+
+model AiActionLog {
+  id         String   @id @default(cuid())
+  userId     Int      @map("user_id")
+  companyId  Int      @map("company_id")
+  actionType String   @map("action_type")
+  actionData String   @db.Text @map("action_data")
+  status     String   @default("COMPLETED")
+  result     String?  @db.Text
+  error      String?
+  executedAt DateTime @default(now()) @map("executed_at")
+
+  user    User    @relation(fields: [userId], references: [id], onDelete: Restrict)
+  company Company @relation(fields: [companyId], references: [id], onDelete: Restrict)
+
+  @@index([userId])
+  @@index([companyId])
+  @@index([actionType])
+  @@index([executedAt])
+  @@map("ai_action_logs")
+}
+
+model AiUsageStats {
+  id            String   @id @default(cuid())
+  userId        Int?     @map("user_id")
+  companyId     Int      @map("company_id")
+  branchId      Int?     @map("branch_id")
+  totalMessages Int      @default(0) @map("total_messages")
+  totalTokens   Int      @default(0) @map("total_tokens")
+  totalActions  Int      @default(0) @map("total_actions")
+  date          DateTime @map("date")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  user    User?   @relation(fields: [userId], references: [id], onDelete: SetNull)
+  company Company @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  branch  Branch? @relation(fields: [branchId], references: [id], onDelete: SetNull)
+
+  @@unique([userId, companyId, date])
+  @@index([companyId])
+  @@index([date])
+  @@map("ai_usage_stats")
+}
