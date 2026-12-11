@@ -2,11 +2,13 @@ import { Router } from 'express';
 import { authenticate } from '../../middleware/Authenticate.js';
 import { hasPermission } from '../../middleware/hasPermission.js';
 import * as opportunityController from './opportunity.controllers.js';
+import { hasNamedClosureDateGrant } from './opportunity.services.js';
 import { authorize } from '../../middleware/authorize.js';
 import {
   createOpportunitySchema,
   updateOpportunitySchema,
   closeOpportunitySchema,
+  correctClosureDateSchema,
   closureOpportunitySchema,
   createOpportunityStageSchema,
   updateOpportunityStageSchema,
@@ -66,7 +68,13 @@ router.get('/reasons', hasPermission('LEAD', 'canView'), opportunityController.g
  * @desc    Get detailed single opportunity profile
  * @access  Private (OPPORTUNITY:canView)
  */
+router.get('/:id/edit-options', hasPermission('OPPORTUNITY', 'canEdit'), opportunityController.getOpportunityEditOptions);
 router.get('/:id', hasPermission('OPPORTUNITY', 'canView'), opportunityController.getOpportunityById);
+const closureDateEditorPermission = (req, res, next) =>
+  hasPermission('OPPORTUNITY', hasNamedClosureDateGrant(req.user) ? 'canView' : 'canEdit')(req, res, next);
+
+router.patch('/:id/closure-date', closureDateEditorPermission,
+  validateBody(correctClosureDateSchema), opportunityController.correctClosureDate);
 
 /**
  * @route   PATCH /api/opportunities/:id

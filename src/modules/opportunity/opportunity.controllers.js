@@ -259,3 +259,21 @@ export const qualifyOpportunity = async (req, res, next) => {
 };
 
 
+
+export const getOpportunityEditOptions = async (req, res, next) => {
+  try {
+    const options = await opportunityService.getOpportunityEditOptions(req.user, Number(req.params.id));
+    return sendSuccess(res, options, 'Opportunity edit options fetched successfully');
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const correctClosureDate = async (req, res, next) => {
+  try {
+    const deal = await opportunityService.correctClosureDate(req.user, Number(req.params.id), req.body.actualCloseDate, req);
+    return sendSuccess(res, deal, 'Closure Done Date updated');
+  } catch (error) {
+    next(error);
+  }
+};

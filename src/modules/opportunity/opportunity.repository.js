@@ -11,8 +11,9 @@ const buildTxAuditData = (data) => recordAuditLog(data);
  * Operates using the provided Prisma transaction client `tx`.
  * Returns the deal record (existing or newly created).
  */
-export const createDealCustomerRevenueIfNeeded = async (tx, opportunity, status, performedById, reasonId = null, remarks = null, req = null) => {
+export const createDealCustomerRevenueIfNeeded = async (tx, opportunity, status, performedById, reasonId = null, remarks = null, req = null, actualCloseDate = null) => {
   if (!opportunity || !opportunity.id) throw new ValidationError('Invalid opportunity');
+  if (status === 'WON' && !actualCloseDate) throw new ValidationError('Actual closure date is required.');
 
   // Idempotency: check existing deal for this opportunity
   const existingDeal = await tx.deal.findUnique({ where: { opportunityId: opportunity.id } }).catch(() => null);
@@ -33,7 +34,7 @@ export const createDealCustomerRevenueIfNeeded = async (tx, opportunity, status,
         where: { id: existingDeal.id },
         data: {
           outcome: status,
-          closingDate: new Date(),
+          closingDate: actualCloseDate || new Date(),
           reasonId: status === 'LOST' ? (reasonId ? Number(reasonId) : existingDeal.reasonId) : null,
           remarks: remarks || existingDeal.remarks,
           updatedById: performedById,
@@ -113,7 +114,7 @@ export const createDealCustomerRevenueIfNeeded = async (tx, opportunity, status,
         opportunityId: opportunity.id,
         leadId: opportunity.leadId,
         outcome: status,
-        closingDate: new Date(),
+        closingDate: actualCloseDate || new Date(),
         finalAmount: opportunity.expectedRevenue,
         reasonId: reasonId || null,
         remarks: remarks || null,
@@ -639,8 +640,8 @@ export const updateOpportunityTx = async (id, companyId, data, updatedById, req 
       entityId: oppId,
       action: 'OPPORTUNITY_UPDATED',
       // Store only changed fields — not the full record — to prevent sensitive data leakage
-      oldValue: { stageId: oldVal?.stageId, status: oldVal?.status, probabilityPercentage: oldVal?.probabilityPercentage, expectedRevenue: oldVal?.expectedRevenue },
-      newValue: { stageId: opportunity?.stageId, status: opportunity?.status, probabilityPercentage: opportunity?.probabilityPercentage, expectedRevenue: opportunity?.expectedRevenue },
+      oldValue: { stageId: oldVal?.stageId, status: oldVal?.status, probabilityPercentage: oldVal?.probabilityPercentage, expectedRevenue: oldVal?.expectedRevenue, closingDate: oldVal?.closingDate, productId: oldVal?.productId, ownerId: oldVal?.ownerId },
+      newValue: { stageId: opportunity?.stageId, status: opportunity?.status, probabilityPercentage: opportunity?.probabilityPercentage, expectedRevenue: opportunity?.expectedRevenue, closingDate: opportunity?.closingDate, productId: opportunity?.productId, ownerId: opportunity?.ownerId },
       performedById: updatedById,
     });
 
@@ -651,7 +652,7 @@ export const updateOpportunityTx = async (id, companyId, data, updatedById, req 
 /**
  * Updates an Opportunity status (Won / Lost / Cancelled) with audit logging
  */
-export const closeOpportunityTx = async (id, companyId, status, updatedById, remarks = null, reasonId = null, req = null) => {
+export const closeOpportunityTx = async (id, companyId, status, updatedById, remarks = null, reasonId = null, req = null, actualCloseDate = null) => {
   return prisma.$transaction(async (tx) => {
     const oppId = Number(id);
     const oldVal = await tx.opportunity.findUnique({ where: { id: oppId } });
@@ -742,14 +743,14 @@ export const closeOpportunityTx = async (id, companyId, status, updatedById, rem
       entityId: oppId,
       action: `OPPORTUNITY_CLOSED_${status}`,
       oldValue: { status: oldVal?.status, stageId: oldVal?.stageId },
-      newValue: { status, stageId: targetStage ? targetStage.id : oldVal?.stageId },
+      newValue: { status, stageId: targetStage ? targetStage.id : oldVal?.stageId, actualCloseDate },
       performedById: updatedById,
     });
 
     // Create deal/customer/revenue idempotently as part of the same transaction
-    await createDealCustomerRevenueIfNeeded(tx, opportunity, status, updatedById, reasonId, remarks, req);
+    const deal = await createDealCustomerRevenueIfNeeded(tx, opportunity, status, updatedById, reasonId, remarks, req, actualCloseDate);
 
-    return opportunity;
+    return { ...opportunity, deal: deal ? { outcome: deal.outcome, closingDate: deal.closingDate } : null };
   }, { maxWait: 10000, timeout: 20000 });
 };
 
@@ -770,6 +771,7 @@ export const findOpportunityById = async (id, companyId) => {
     include: {
       stage: true,
       product: { select: { id: true, name: true, code: true } },
+      deal: { select: { outcome: true, closingDate: true } },
       owner: { select: { id: true, name: true, email: true } },
       createdBy: { select: { id: true, name: true, email: true } },
       updatedBy: { select: { id: true, name: true, email: true } },
@@ -814,7 +816,7 @@ export const findOpportunityById = async (id, companyId) => {
 /**
  * Finds paginated opportunities based on HRBAC filters
  */
-export const findOpportunitiesList = async ({ where, skip = 0, take = 10, orderBy = { createdAt: 'desc' } }) => {
+export const findOpportunitiesList = async ({ where, skip = 0, take = 10, orderBy = [{ createdAt: 'desc' }, { id: 'desc' }] }) => {
   const [total, opportunities] = await prisma.$transaction([
     prisma.opportunity.count({ where }),
     prisma.opportunity.findMany({
@@ -825,6 +827,7 @@ export const findOpportunitiesList = async ({ where, skip = 0, take = 10, orderB
       include: {
         stage: true,
         product: { select: { id: true, name: true, code: true } },
+      deal: { select: { outcome: true, closingDate: true } },
         owner: { select: { id: true, name: true, email: true } },
         createdBy: { select: { id: true, name: true, email: true } },
         lead: {
