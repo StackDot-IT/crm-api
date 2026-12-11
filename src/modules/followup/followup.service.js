@@ -264,6 +264,45 @@ export const createFollowupService = async (data, actor) => {
   return followup;
 };
 
+// Bounded, read-only board summaries. Use the same company/branch/team scope as
+// the Follow-ups list, and never expose notes or assignee information here.
+export const getNextFollowupsService = async (leadIdsParam, actor) => {
+  const raw = typeof leadIdsParam === "string" ? leadIdsParam.split(",") : [];
+  if (!raw.length || raw.length > 100 || raw.some(id =>
+    !/^[1-9]\d{0,9}$/.test(id) || Number(id) > 2147483647
+  )) throw new BadRequestError("Provide between 1 and 100 valid lead IDs");
+  if (!actor.companyId && actor.primaryRole !== "SUPER_ADMIN")
+    throw new ForbiddenError("A company scope is required");
+
+  const scope = buildScopeWhere(actor);
+  if (isBdeTier(actor)) {
+    const teamIds = await findBdeTeamMemberIds(actor.id);
+    scope.OR = [{ assignedToId: { in: teamIds } }, { createdById: actor.id }];
+    delete scope.assignedToId;
+  }
+
+  const leads = await prisma.lead.findMany({
+    where: {
+      id: { in: [...new Set(raw.map(Number))] },
+      isDeleted: false,
+      ...(scope.companyId ? { companyId: scope.companyId } : {}),
+      ...(scope.branchId ? { branchId: scope.branchId } : {}),
+    },
+    select: {
+      id: true,
+      followups: {
+        where: { ...scope, status: { in: ["PENDING", "MISSED"] } },
+        // Prefer an actionable pending item; a missed item remains visible
+        // when there is no pending one. IDs break ties deterministically.
+        orderBy: [{ status: "desc" }, { scheduledAt: "asc" }, { id: "asc" }],
+        take: 1,
+        select: { id: true, followupType: true, scheduledAt: true, status: true },
+      },
+    },
+  });
+  return { summaries: Object.fromEntries(leads.map(lead => [lead.id, lead.followups[0] ?? null])) };
+};
+
 export const getFollowupsService = async (query, actor) => {
   const where = buildScopeWhere(actor);
 
@@ -373,14 +412,20 @@ export const updateFollowupService = async (id, data, actor) => {
   if (!Number.isInteger(followupId) || followupId < 1) throw new BadRequestError("Invalid follow-up ID");
   const followup = await findFollowupById(followupId);
   if (!followup) throw new NotFoundError("Follow-up");
-  if (followup.status !== "PENDING")
-    throw new BadRequestError(`Cannot edit a follow-up with status "${followup.status}". Only PENDING can be edited.`);
+  if (!["PENDING", "MISSED"].includes(followup.status))
+    throw new BadRequestError(`Cannot edit a follow-up with status "${followup.status}".`);
 
   let bdeTeamMemberIds = null;
   if (isBdeTier(actor)) bdeTeamMemberIds = await findBdeTeamMemberIds(actor.id);
   assertFollowupScope(actor, followup, bdeTeamMemberIds);
 
   const updateData = { updatedById: actor.id };
+  if (followup.status === "MISSED") {
+    const rescheduledAt = new Date(data.scheduledAt);
+    if (!Number.isFinite(rescheduledAt.getTime()) || rescheduledAt <= new Date())
+      throw new BadRequestError("Choose a future time to reschedule this missed follow-up");
+    updateData.status = "PENDING";
+  }
   if (data.followupType !== undefined) updateData.followupType = data.followupType;
   if (data.scheduledAt  !== undefined) {
     const dt = new Date(data.scheduledAt);
@@ -389,16 +434,20 @@ export const updateFollowupService = async (id, data, actor) => {
   }
   if (data.notes !== undefined) updateData.notes = data.notes?.trim() || null;
 
-  const updated = await updateFollowupDb(followupId, updateData);
+  const updated = await updateFollowupDb(followupId, updateData, followup.status).catch(error => {
+    if (error.code === "P2025")
+      throw new BadRequestError("This follow-up changed. Refresh and try again.");
+    throw error;
+  });
   await logFollowupActivity({
     leadId: followup.leadId,
     companyId: followup.companyId,
     activityType: "FOLLOWUP_UPDATED",
     description: `Follow-up rescheduled: ${updated.followupType}`,
-    metadata: { followupId, followupType: updated.followupType, scheduledAt: updated.scheduledAt, notes: updated.notes },
+    metadata: { followupId, followupType: updated.followupType, scheduledAt: updated.scheduledAt, notes: updated.notes, status: updated.status },
     performedById: actor.id,
     actionType: "UPDATE",
-    oldValue: { followupId, followupType: followup.followupType, scheduledAt: followup.scheduledAt, notes: followup.notes }
+    oldValue: { followupId, followupType: followup.followupType, scheduledAt: followup.scheduledAt, notes: followup.notes, status: followup.status }
   });
   return updated;
 };

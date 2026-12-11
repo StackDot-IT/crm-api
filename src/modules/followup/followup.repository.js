@@ -42,7 +42,7 @@ export const findFollowups = (where, orderBy = [{ scheduledAt: "desc" }], skip =
 
 export const countFollowups  = (where) => prisma.followup.count({ where });
 export const createFollowupDb = (data) => prisma.followup.create({ data, include: FOLLOWUP_INCLUDE });
-export const updateFollowupDb = (id, data) => prisma.followup.update({ where: { id }, data, include: FOLLOWUP_INCLUDE });
+export const updateFollowupDb = (id, data, expectedStatus) => prisma.followup.update({ where: { id, ...(expectedStatus ? { status: expectedStatus } : {}) }, data, include: FOLLOWUP_INCLUDE });
 export const deleteFollowupDb = (id) => prisma.followup.delete({ where: { id } });
 
 export const findLeadForFollowup = (id) =>

@@ -2,7 +2,7 @@
 
 import { sendSuccess } from "../../utils/response.js";
 import {
-  createFollowupService, getFollowupsService, getFollowupsByLeadService,
+  createFollowupService, getFollowupsService, getNextFollowupsService, getFollowupsByLeadService,
   getFollowupByIdService, updateFollowupService, completeFollowupService,
   cancelFollowupService, deleteFollowupService,
 } from "./followup.service.js";
@@ -23,4 +23,9 @@ export const getFollowupsByLead = async (req, res, next) => {
   try {
     return sendSuccess(res, await getFollowupsByLeadService(leadId, req.query, req.user), "Lead follow-ups fetched");
   } catch(e) { next(e); }
+};
+
+export const getNextFollowups = async (req, res, next) => {
+  try { return sendSuccess(res, await getNextFollowupsService(req.query.leadIds, req.user), "Next follow-ups fetched"); }
+  catch (error) { next(error); }
 };
